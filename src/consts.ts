@@ -14,7 +14,8 @@ export type Link = {
 
 export const SITE: Site = {
   TITLE: 'Sujal Magar',
-  DESCRIPTION: 'I am a fullstack developer with 2+ years of experience. ',
+  DESCRIPTION:
+    'I am an AI engineer with 1+ year of experience, backed by 2+ years of fullstack development.',
   EMAIL: 'suzalgahamagar@gmail.com',
   NUM_POSTS_ON_HOMEPAGE: 3,
   POSTS_PER_PAGE: 4,
