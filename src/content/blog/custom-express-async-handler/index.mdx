@@ -33,7 +33,7 @@ export const asyncHandler =
 
 - **Higher-order function:** `asyncHandler` takes an async route function `fn` and returns a standard Express middleware function `(req, res, next)`.
 - **Catching rejections:** Wrapping `fn(req, res, next)` in `Promise.resolve()` ensures that even if a synchronous error is thrown, it is treated as a promise rejection.
-- **Forwarding to Express:** Any rejected promise is passed straight into `next(error)`, handing it off to your centralized Express error-handling middleware.
+- **Forwarding to Express:** Any rejected promise is passed straight into `next(error)`, handing it off to your centralised Express error-handling middleware.
 
 ## 3. Comparison
 
