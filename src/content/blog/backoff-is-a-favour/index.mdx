@@ -1,0 +1,171 @@
+---
+title: 'Backoff is a favour your retries do for everyone else'
+description: 'Retry sooner and you get served sooner, until enough clients do it. A small Python simulation of retries, backoff and the rate limits that help.'
+date: 2026-12-28
+tags: ['backend', 'api', 'rate-limiting', 'game-theory', 'python']
+image: './cover.png'
+authors: ['sujal']
+---
+
+When a request fails, the usual advice is to wait a bit longer before each retry (backoff) and to randomise the wait (jitter). It's good advice, but who is it good for?
+
+I simulated 200 clients retrying against a busy server. 195 of them backed off politely and 5 didn't bother. Those five waited 2.3 seconds on average, while the polite ones waited 11.6.
+
+Please don't go and hammer servers because of that. When I made 150 of the 200 clients impatient, about 189 weren't served within two minutes, including nearly all of the polite ones.
+
+So backoff is a favour. It costs the client doing it, and everyone else gets the benefit. That matters when you design a rate limit, and when you decide where retry code should live.
+
+## The setup
+
+All 200 clients have just failed at the same moment. The server can handle 10 requests a second, with a burst of 10. A patient client waits a random time of up to 2 seconds, then up to 4, then 8, and so on, capped at 64 (this is usually called full jitter). An impatient one just retries about four times a second, forever.
+
+Saying no takes work too, so each request the busy server rejects costs it 2% of a successful one. I made that number up to show the effect, and yours will be different.
+
+These are the lines that matter:
+
+```python
+patient = lambda attempt: random.uniform(0, min(64, 2**attempt))  # full jitter
+impatient = lambda attempt: random.uniform(0.125, 0.375)  # about 4 calls a second
+
+# when a call reaches the server
+budget, last = min(BURST, budget + (now - last) * CAPACITY), now
+if budget >= 1:
+    budget -= 1
+    done[i] = now
+    continue
+budget -= reject_cost  # saying no takes work too
+```
+
+<details>
+<summary>The whole simulation (51 lines, standard library only)</summary>
+
+```python
+import heapq, random
+from statistics import mean
+
+CLIENTS, CAPACITY, BURST, WINDOW, END = 200, 10, 10, 5, 120
+
+patient = lambda attempt: random.uniform(0, min(64, 2**attempt))  # full jitter
+impatient = lambda attempt: random.uniform(0.125, 0.375)  # about 4 calls a second
+spread_out = lambda attempt: WINDOW + random.uniform(0, 5)  # Retry-After, then 5s of jitter
+prompt = lambda attempt: WINDOW + random.uniform(0, 1)  # Retry-After, then 1s of jitter
+
+def simulate(crowd, rebel, reject_cost, limiter=None, rebels=5):
+    """Every client has just failed. Returns average waits and how many never got served."""
+    policy = [rebel] * rebels + [crowd] * (CLIENTS - rebels)
+    allowed_at = [WINDOW] * CLIENTS  # one call per client per window
+    calls = [(policy[i](1), i, 1) for i in range(CLIENTS)]
+    heapq.heapify(calls)
+    budget, last, done = BURST, 0, {}
+    while calls and calls[0][0] < END:
+        now, i, attempt = heapq.heappop(calls)
+        if limiter and now < allowed_at[i]:  # 429, turned away before reaching the server
+            if limiter == 'restarts the wait':
+                allowed_at[i] = now + WINDOW  # calling early starts the wait again
+        else:
+            allowed_at[i] = now + WINDOW
+            budget, last = min(BURST, budget + (now - last) * CAPACITY), now
+            if budget >= 1:
+                budget -= 1
+                done[i] = now
+                continue
+            budget -= reject_cost  # saying no takes work too
+        heapq.heappush(calls, (now + policy[i](attempt + 1), i, attempt + 1))
+    wait = [done.get(i, END) for i in range(CLIENTS)]
+    return mean(wait[:rebels]), mean(wait[rebels:]), CLIENTS - len(done)
+
+def report(label, *args, trials=100, **kwargs):
+    random.seed(1)
+    runs = [simulate(*args, **kwargs) for _ in range(trials)]
+    few, rest, unserved = map(mean, zip(*runs))
+    print(f'{label:44} few {few:6.1f}s   rest {rest:6.1f}s   unserved {unserved:5.1f}')
+
+if __name__ == '__main__':
+    for cost in (0, 0.02):
+        report(f'cost {cost}: all patient', patient, patient, cost)
+        for n in (5, 100, 150):
+            report(f'cost {cost}: {n} impatient', patient, impatient, cost, rebels=n)
+        report(f'cost {cost}: all impatient', impatient, impatient, cost)
+    for limiter in ('ignores rejected calls', 'restarts the wait'):
+        report(f'{limiter}: all spread out', spread_out, spread_out, 0.02, limiter)
+        report(f'{limiter}: 5 prompt', spread_out, prompt, 0.02, limiter)
+        report(f'{limiter}: 5 hammering', spread_out, impatient, 0.02, limiter)
+        report(f'{limiter}: all prompt', prompt, prompt, 0.02, limiter)
+```
+
+</details>
+
+## Impatience pays, until enough clients try it
+
+| Impatient clients (of 200) | Their average wait | Everyone else's | Not served in two minutes |
+| -------------------------- | ------------------ | --------------- | ------------------------- |
+| 0                          | –                  | 11.3s           | 0                         |
+| 5                          | 2.3s               | 11.6s           | 0                         |
+| 100                        | 13.6s              | 32.6s           | 0                         |
+| 150                        | –                  | –               | about 189                 |
+| 200                        | –                  | –               | 190                       |
+
+Five impatient clients barely slow the others down, so they're easy to miss. At 100, even the impatient ones wait longer than they would have if everyone had been patient. By 150 the server spends its time saying no, and I left the averages out because almost nobody finishes.
+
+You can roughly see it coming:
+
+```txt
+clients × cost of a rejection ÷ retry interval
+200 × 0.02 ÷ 0.25 = 16 per second, against a capacity of 10
+```
+
+When the first number gets near the second, the server is mostly turning people away, and waits are already bad a little before that.
+
+It's the cost of a rejection that makes this bad for the group as a whole. When I set it to zero, impatient clients still pushed ahead of patient ones, but 200 impatient clients finished slightly sooner than 200 patient ones (9 seconds against 10.5).
+
+## This isn't a new problem
+
+It's a commons problem, and it looks a lot like a prisoner's dilemma. In the crowds I simulated, retrying sooner helped each client, right up until together they swamped the server. That's only a simulation and it doesn't prove anything in general, so I'll leave the game theory there.
+
+The [Amazon Builders' Library](https://builder.aws.com/content/3EumjoZascWd1oZiEgL8ORlv3qE/timeouts-retries-and-backoff-with-jitter) already calls retries "selfish". Wireless researchers were discussing it by 2004: [Cárdenas and others](https://terpconnect.umd.edu/~baras/publications/papers/2004/CardenasRB_2004.pdf) describe selfish senders collapsing a network, and note that you need a cost on each access to get a different outcome. (Their own paper is about preventing and detecting clients that cheat on backoff.)
+
+Some jitter helps you too, though. If everyone else retries at the same instant, a random delay gets you out of the crowd. Amazon's [2015 post on jitter](https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/) shows how it breaks up those clusters.
+
+## A rate limit only fixes part of it
+
+The obvious fix is a rate limit, so I gave each client one call per 5 seconds and compared two kinds of limiter. The first ignores rejected calls: you can call again 5 seconds after the last call it let through. The second restarts the wait, so every call it rejects starts your 5 seconds again.
+
+This time 195 clients wait the full 5 seconds, as a `Retry-After` header (the server saying how long to wait) would tell them to, then spread themselves over another 5. I assumed the limiter's own 429 responses cost the server nothing. The table shows how long the other five waited on average.
+
+| What the other five do         | Ignores rejected calls | Restarts the wait         |
+| ------------------------------ | ---------------------- | ------------------------- |
+| Spread out like everyone else  | 15.1s                  | 15.1s                     |
+| Wait 5s, then return within 1s | 8.8s                   | 8.8s                      |
+| Hammer                         | 6.2s                   | not served in two minutes |
+
+With the first limiter, hammering still wins. With the second it gets you nowhere.
+
+The row I'd look at is the middle one. Hurrying back as soon as you're allowed beats spreading out under both limiters. But if all 200 clients do it, everyone waits about 25 seconds instead of 15, because they arrive together, the busy server rejects most of them, and then it sits idle until the next wave. So even with a limiter that stops hammering, spreading out is still a favour.
+
+You also don't get that second limiter just by counting rejected calls. A fixed-window counter in Redis (`INCR`, with `EXPIRE` set only when the key is created) counts them too, but its window still ends on time, so hammering still pays. A sliding log that records rejected calls does restart the wait. It's worth checking which one you have.
+
+Restarting the wait is harsh, though. If a client has a retry bug, or several users share one key, they stay locked out for as long as the calls keep coming. So if you do this, send `Retry-After`. Without it, honest clients have to guess, and they get punished as well.
+
+Big APIs make hammering expensive in other ways. GitHub [warns](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api) that an integration may be banned if it keeps calling while limited, and Discord [temporarily restricts](https://docs.discord.com/developers/topics/rate-limits) IP addresses that make 10,000 invalid requests in 10 minutes.
+
+## What I'd do
+
+If you write the client:
+
+- Only retry calls that are safe to repeat. A retried payment can charge someone twice.
+- Honour `Retry-After`, then add jitter. Use a wider spread when many clients are likely to fail together. Five seconds suited this simulation, so don't copy the number.
+- Stop after a fixed number of attempts.
+- Put it in the shared client library, so that nobody has to choose to be polite.
+
+If you run the server:
+
+- Reject early, before any expensive work.
+- Find out what your limiter does with a rejected call, and send `Retry-After`.
+- Give each client its own limit, keyed on who they logged in as and not on an ID they send you. Test it with two users and an assert.
+- Work out clients × rejection cost ÷ retry interval, and compare it with your capacity. Measure the cost as a fraction of a normal request, the interval in seconds and the capacity in requests per second.
+
+Backoff won't rescue a server that's overloaded for a long time. As [Marc Brooker](https://brooker.co.za/blog/2022/08/11/backoff.html) explains, it helps in the short term, and in the long term only if it reduces the total work.
+
+## What the simulation leaves out
+
+Each client here has one request and one identity, there's only one server, and I invented the cost of a rejection. Most real clients aren't strategic either. They run whatever their library does by default, and often the same team owns both sides.

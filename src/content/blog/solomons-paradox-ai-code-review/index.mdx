@@ -1,0 +1,95 @@
+---
+title: "Solomon's Paradox and AI agents that review their own code"
+description: "King Solomon judged other people's problems better than his own. What that suggests about AI code review, and what the evidence shows."
+date: 2026-12-28
+tags: ['ai', 'agents', 'code-review', 'llm']
+image: './cover.png'
+authors: ['sujal']
+---
+
+King Solomon is famous for sorting out other people's problems. His own life, going by the same Bible stories, was a mess. Psychologists named a paradox after him: we tend to reason more wisely about someone else's problem than about our own.
+
+AI agents have a version of this. An agent writes some code and tells you it looks right. You're not convinced, so you ask it to check again, in the same chat, and now the one checking the code is the one that just wrote it.
+
+If you want that second look, open a fresh session for it. Give it the work, the spec and some way to check facts. If you only came for the prompt, [skip to it](#a-reviewer-prompt-you-can-copy).
+
+## Solomon only gets us so far
+
+[Igor Grossmann and Ethan Kross](https://doi.org/10.1177/0956797614535400) tested the idea in 2014, and people did reason more wisely about a friend's relationship conflict than about their own. When they were asked to look at their own problem the way an outsider would, the gap went away in one study. In the next one a marginal gap was left (p = 0.071), and with both studies pooled there was no significant gap.
+
+But those people were imagining infidelity and betrayal. When we review code we're hunting for errors, and a model has no ego to step back from anyway. So Solomon is a handy way to remember the advice, but he doesn't prove it. A fresh session is closer to asking a colleague, because the memory of writing the code is gone.
+
+What does carry over is that a model can treat the same content differently depending on whether it shows up in its own turn or in yours.
+
+## What the papers found
+
+[Self-Correction Bench](https://arxiv.org/abs/2507.02778v3) measured that difference. The authors planted the same error either in the model's own turn or in the user's message. Across 14 open non-reasoning models, the average "blind spot" was 64.5%, meaning the models often failed to fix an error in their own turn that they could fix when it came from the user.
+
+That number is easy to misuse. The errors were planted, the tasks were mostly maths, and the authors themselves say its size comes from their controlled design, so it doesn't tell you how often a model misses its own mistakes in real work. Reasoning models had a small or even negative blind spot. If your agent runs on one of those, the 64.5% isn't about your agent.
+
+[Cross-Context Review](https://arxiv.org/abs/2603.12123v2) is closer to what we do every day. It compared four ways of reviewing work that had errors planted in it, scored with F1 (errors found, balanced against false alarms).
+
+| Who reviewed the work                            | Average F1 |
+| ------------------------------------------------ | ---------- |
+| Fresh session, sees only the work                | 28.6%      |
+| Same session, one review                         | 27.1%      |
+| Fresh session, sees the work and original prompt | 23.8%      |
+| Same session, reviewed twice                     | 21.7%      |
+
+The fresh session that saw only the work scored highest, just ahead of asking once. The author tested it against the other three, and the only gap that held up was against asking twice in the same session (p = 0.004). It didn't clearly beat asking once (p = 0.26), or a fresh session that also had the prompt (p = 0.057).
+
+It's also a small study with some mess in it. There was one model, and 150 planted errors in 30 Korean documents, scripts and code samples. The same-session reviews ran in Korean and the fresh ones in English, which could affect even the result that held up. One of the three runs of the single same-session review was left out because the author couldn't confirm its records were unedited model output, and the paper says the other runs are unverified too. And none of the setups found many of the errors. The fresh session with the best score caught about 27%, and the single same-session review about 28%.
+
+So if you're going to ask for a second review, a fresh session that saw only the work did better than asking again in the same chat. Whether it beats asking just once, this paper can't say.
+
+The paper itself has already been corrected once. [The first version](https://arxiv.org/abs/2603.12123v1) said the fresh session beat every alternative, using significance tests from only the first of three runs. The author later went back to the per-session records, dropped one run with doubtful records, and narrowed two of the three claims. With that run left in, all three would still have been significant, so dropping it mattered.
+
+## How I set up the loop
+
+I keep two prompts for this. The first one plans a feature:
+
+```txt
+[...] assign a subagent to make the implementation plan for [FEATURE SPECIFICATION].
+After the implementation plan has been provided, assign another subagent to review
+that plan and do this in a loop until the reviewing subagent passes the verdict as
+PASS. Each subagent should be context free. [...]
+```
+
+By "context free" I mean no conversation history. The subagent still gets the files it needs. The second prompt does the same thing for the implementation.
+
+I also keep a stricter version as a reusable skill. Every planner, implementer and reviewer is a new agent with no conversation history. Reviewers inspect the work themselves and never edit it, and a PASS doesn't cover anything that changed afterwards. If the same blocker keeps coming back without progress, the loop stops and asks for help instead of going round forever.
+
+Here's a small example of what a separate review picks up. A read-only review of my self-hosting notes found a container command that repeated the image's entrypoint, in five places. It was corrected and the config files validated, but the containers weren't started as part of that work, so the fix wasn't tested by running it. Asking again in the same chat might have caught it too. I didn't test that.
+
+The catch is that my reviewers see more than just the work. They also get the spec, the project context and, for code, the implementer's report, which puts them closer to the third row of that table than the first. There's a case for giving them the spec, since a reviewer can't check requirements it can't see, but I don't have numbers to back that up. The paper reports no significance test between a fresh reviewer with the prompt and asking again in the same chat, and it didn't test a loop with several rounds.
+
+## A reviewer prompt you can copy
+
+```txt
+You are reviewing work you did not write. Do not edit any files.
+
+Spec: [paste or path]
+Changes: [diff, branch or files]
+How to run the tests: [command]
+
+Check the changes against the spec yourself. Do not rely on the author's
+summary. Open the files, run the tests, and check facts at their source.
+
+Only blockers affect the verdict: unmet requirements, bugs, or claims the work
+depends on that you could not verify. Put everything else under SUGGESTIONS.
+If you cannot run the tests, say so, and FAIL if the verdict depends on them.
+
+VERDICT: PASS or FAIL (PASS means no unresolved blockers)
+BLOCKERS: file:line, evidence, what needs to change
+SUGGESTIONS:
+CHECKS RUN:
+CHECKS NOT RUN, and why:
+```
+
+Paste it into a new session. Review again if anything changes, and stop if the same blocker comes back. Including the spec is my choice; the best-scoring reviewer in the paper saw only the work.
+
+## It's still the same model
+
+A new session of the same model has the same training, so it may miss the same things. If you can run the tests, run the code or open the source, do that, because all of those are stronger than a second opinion.
+
+The [Claude Code docs](https://code.claude.com/docs/en/best-practices) also warn that a reviewer asked to find problems will always find something, which is why only blockers count in the prompt above.
