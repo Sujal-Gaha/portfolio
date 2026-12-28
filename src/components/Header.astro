@@ -1,9 +1,12 @@
 ---
 import Container from '@/components/Container.astro'
 import Link from '@/components/Link.astro'
+import { buttonVariants } from '@/components/ui/button'
 import MobileMenu from '@/components/ui/mobile-menu'
 import { ModeToggle } from '@/components/ui/mode-toggle'
 import { NAV_LINKS, SITE } from '@/consts'
+import { cn } from '@/lib/utils'
+import { Icon } from 'astro-icon/components'
 import { Image } from 'astro:assets'
 import logo from '../../public/static/logo.svg'
 ---
@@ -35,6 +38,19 @@ import logo from '../../public/static/logo.svg'
           }
         </nav>
         <MobileMenu client:load transition:persist />
+        <button
+          type="button"
+          data-sakura-toggle
+          aria-label="Falling petals"
+          aria-pressed="true"
+          title="Turn falling petals off"
+          class={cn(
+            buttonVariants({ variant: 'outline', size: 'icon' }),
+            'relative after:absolute after:h-0.5 after:w-6 after:rotate-45 after:rounded-full after:bg-current aria-pressed:after:hidden',
+          )}
+        >
+          <Icon name="lucide:flower-2" class="size-4" />
+        </button>
         <ModeToggle client:load transition:persist />
       </div>
     </div>

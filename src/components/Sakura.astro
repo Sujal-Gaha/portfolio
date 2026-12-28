@@ -27,11 +27,40 @@ import sakuraSource from 'sakura-js/dist/sakura.min.js?raw'
 
   let sakura: SakuraInstance | undefined
 
-  document.addEventListener('astro:page-load', () => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+  // Petals distract from reading, so /blog pages start with them off and keep
+  // their own saved choice; turning petals on elsewhere must not affect them
+  const isBlog = () => /^\/blog(\/|$)/.test(location.pathname)
+  const storageKey = () => (isBlog() ? 'sakura-blog' : 'sakura')
+
+  const isOn = () => {
+    const saved = localStorage.getItem(storageKey())
+    if (saved) return saved === 'on'
+    return (
+      !isBlog() &&
+      !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    )
+  }
+
+  const render = () => {
+    const on = isOn()
+    const toggle = document.querySelector<HTMLElement>('[data-sakura-toggle]')
+    toggle?.setAttribute('aria-pressed', String(on))
+    if (toggle) toggle.title = `Turn falling petals ${on ? 'off' : 'on'}`
+
+    sakura?.stop()
+    sakura = undefined
+    if (!on) return
     const { Sakura } = window as unknown as { Sakura: SakuraConstructor }
     // Leave body overflow alone so the sticky header keeps working
     sakura = new Sakura('body', { colors, hideScrollbars: false })
+  }
+
+  document.addEventListener('astro:page-load', render)
+
+  document.addEventListener('click', (event) => {
+    if (!(event.target as Element).closest('[data-sakura-toggle]')) return
+    localStorage.setItem(storageKey(), isOn() ? 'off' : 'on')
+    render()
   })
 
   // View transitions replace <body>; without this the old petal loop never ends
