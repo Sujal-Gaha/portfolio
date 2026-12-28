@@ -1,0 +1,48 @@
+---
+import 'sakura-js/dist/sakura.min.css'
+// sakura-js has no exports, so it must run as a classic script that sets window.Sakura
+import sakuraSource from 'sakura-js/dist/sakura.min.js?raw'
+---
+
+<script is:inline set:html={sakuraSource} />
+
+<script>
+  type SakuraInstance = { stop: () => void }
+  type SakuraConstructor = new (
+    selector: string,
+    options: object,
+  ) => SakuraInstance
+
+  const colors = [
+    ['rgba(255, 183, 197, 0.9)', 'rgba(255, 197, 208, 0.9)'], // classic pink
+    ['rgba(225, 92, 134, 0.9)', 'rgba(244, 143, 177, 0.9)'], // deep rose
+    ['rgba(255, 240, 245, 0.9)', 'rgba(248, 176, 200, 0.9)'], // pale blush
+    ['rgba(186, 156, 232, 0.9)', 'rgba(216, 191, 246, 0.9)'], // lavender
+    ['rgba(255, 171, 145, 0.9)', 'rgba(255, 204, 178, 0.9)'], // peach
+  ].map(([gradientColorStart, gradientColorEnd]) => ({
+    gradientColorStart,
+    gradientColorEnd,
+    gradientColorDegree: 120,
+  }))
+
+  let sakura: SakuraInstance | undefined
+
+  document.addEventListener('astro:page-load', () => {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    const { Sakura } = window as unknown as { Sakura: SakuraConstructor }
+    // Leave body overflow alone so the sticky header keeps working
+    sakura = new Sakura('body', { colors, hideScrollbars: false })
+  })
+
+  // View transitions replace <body>; without this the old petal loop never ends
+  document.addEventListener('astro:before-swap', () => {
+    sakura?.stop()
+    sakura = undefined
+  })
+</script>
+
+<style is:global>
+  .sakura {
+    z-index: -1;
+  }
+</style>
